@@ -245,8 +245,10 @@ async function chooseSheet(expectedId = "") {
       );
     const view = new google.picker.DocsView()
       .setMimeTypes("application/vnd.google-apps.spreadsheet")
-      .setSelectFolderEnabled(false);
+      .setSelectFolderEnabled(false)
+      .setMode(google.picker.DocsViewMode.LIST);
     if (expectedId) view.setFileIds(expectedId);
+    else view.setParent(state.folderId);
     new google.picker.PickerBuilder()
       .addView(view)
       .setOAuthToken(state.token)

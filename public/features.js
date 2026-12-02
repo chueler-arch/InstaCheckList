@@ -458,8 +458,6 @@
     byId("settingsViewerBtn").disabled = false;
   }
   function resetToStart() {
-    if (state.token && window.google?.accounts?.oauth2)
-      google.accounts.oauth2.revoke(state.token, () => {});
     stopCamera();
     stopPhotoCamera();
     [
