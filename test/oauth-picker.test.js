@@ -6,6 +6,7 @@ const fn = app.slice(app.indexOf('async function chooseSheet('), app.indexOf('as
 let callback, requestedId, parentId, loaded = false, message = '';
 class View {
   setMimeTypes() { return this; }
+  setIncludeFolders() { return this; }
   setSelectFolderEnabled() { return this; }
   setMode() { return this; }
   setEnableDrives() { return this; }

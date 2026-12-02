@@ -245,12 +245,14 @@ async function chooseSheet(expectedId = "") {
       );
     const view = new google.picker.DocsView()
       .setMimeTypes("application/vnd.google-apps.spreadsheet")
+      .setIncludeFolders(true)
       .setSelectFolderEnabled(false)
       .setMode(google.picker.DocsViewMode.LIST);
     if (expectedId) view.setFileIds(expectedId);
     const builder = new google.picker.PickerBuilder().addView(view);
     if (!expectedId) builder.addView(new google.picker.DocsView()
       .setMimeTypes("application/vnd.google-apps.spreadsheet")
+      .setIncludeFolders(true)
       .setSelectFolderEnabled(false)
       .setMode(google.picker.DocsViewMode.LIST)
       .setEnableDrives(true));
