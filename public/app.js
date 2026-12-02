@@ -773,8 +773,8 @@ function moveToNextDevice() {
   startCamera();
 }
 $("selectFolderBtn").addEventListener("click", chooseFolder);
-dom.selectSheetBtn.addEventListener("click", chooseSheet);
-dom.changeSheetBtn.addEventListener("click", chooseSheet);
+dom.selectSheetBtn.addEventListener("click", () => chooseSheet());
+dom.changeSheetBtn.addEventListener("click", () => chooseSheet());
 dom.openDeviceBtn.addEventListener("click", () => openDevice());
 dom.serialInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter") openDevice();
