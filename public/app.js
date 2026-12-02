@@ -308,6 +308,21 @@ async function createSpreadsheet() {
     const meta = await api(sheetsUrl("?fields=sheets.properties"));
     state.sheetTitle = meta.sheets[0].properties.title;
     await valuesUpdate(`${state.sheetTitle}!A1:I1`, [TEMPLATE_HEADERS]);
+    await batchUpdate([{ addSheet: { properties: { title: "記入例" } } }]);
+    await valuesUpdate("記入例!A1:C12", [
+      ["記入例（説明専用・作業対象ではありません）", "実際の項目は最初の作業用シートに入力してください。"],
+      ["列・項目", "入力内容と形式", "具体例"],
+      ["A 有効/無効", "表示する項目は有効。無効・空欄は表示されません。true、1、yes、on、✓も有効です。", "有効"],
+      ["B 順番", "表示順を数値で指定。空欄は行順を使用します。", "1"],
+      ["C 大項目", "項目をまとめる見出し。任意。", "BIOS設定"],
+      ["D 中項目/参照値", "中項目または参照情報。任意。", "セキュリティ設定"],
+      ["E 小項目/参照値", "チェックする項目の名前。空欄なら中項目を表示します。", "Secure Boot"],
+      ["F 作業指示補足", "作業者に表示する手順や確認内容。任意。", "Enabledであることを確認"],
+      ["G 作業確認", "項目定義の補足欄。通常のチェック画面には表示されません。任意。", "設定画面で確認"],
+      ["H 固有値(MACアドレスなど)", "true、1、yes、onで作業メモの入力を必須にします（項目設定がある場合はそちらが優先）。任意。", "true"],
+      ["I 作業メモ", "作業メモの初期値。任意。", "設定値を記録"],
+      ["ID列", "アプリが項目識別用IDを自動管理します。入力・変更しないでください。", "自動生成"]
+    ]);
     await Promise.all([loadUser(), loadWorkbook()]);
     dom.setup.hidden = true;
     dom.scanner.hidden = false;
@@ -365,7 +380,7 @@ function repository() {
 async function loadWorkbook() {
   const meta = await api(sheetsUrl("?fields=sheets.properties"));
   const visible = meta.sheets.find(
-    (s) => s.properties.title !== LOG_SHEET && !s.properties.hidden,
+    (s) => s.properties.title !== LOG_SHEET && s.properties.title !== "記入例" && !s.properties.hidden,
   );
   if (!visible) throw new Error("作業用シートが見つかりません。");
   state.sheetTitle = visible.properties.title;
