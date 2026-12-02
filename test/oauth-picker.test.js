@@ -8,6 +8,7 @@ class View {
   setMimeTypes() { return this; }
   setSelectFolderEnabled() { return this; }
   setMode() { return this; }
+  setEnableDrives() { return this; }
   setParent(id) { parentId = id; return this; }
   setFileIds(id) { requestedId = id; return this; }
 }
@@ -35,6 +36,6 @@ vm.runInContext(fn, ctx);
   assert.equal(loaded, true);
   assert.equal(ctx.state.spreadsheetId, 'shared-id');
   await ctx.chooseSheet();
-  assert.equal(parentId, 'folder');
+  assert.equal(parentId, undefined);
   console.log('OAuth picker tests passed');
 })().catch((e) => { console.error(e); process.exitCode = 1; });

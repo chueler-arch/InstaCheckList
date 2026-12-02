@@ -7,10 +7,10 @@ const create = source.slice(source.indexOf('async function createSpreadsheet()')
 const load = source.slice(source.indexOf('async function loadWorkbook()'), source.indexOf('async function ensureLogSheet'));
 const writes = [], requests = [];
 const state = { folderId: 'folder' };
-const ctx = { state, TEMPLATE_HEADERS: core.TEMPLATE_HEADERS, LOG_SHEET: core.SHEETS.log,
-  $: () => ({}), dom: { selectSheetBtn: {}, setup: {}, scanner: {} },
+const ctx = { state, CHECKLIST_CORE: core, TEMPLATE_HEADERS: core.TEMPLATE_HEADERS, LOG_SHEET: core.SHEETS.log,
+  $: (id) => id === 'newProjectName' ? { value: '案件A' } : ({}), dom: { selectSheetBtn: {}, setup: {}, scanner: {} },
   setupStatus: () => {}, authorize: async () => {}, localStorage: { setItem() {} },
-  api: async (url) => url.includes('drive/v3') ? { id: 'new' } : { sheets: [
+  api: async (url, options) => url.includes('drive/v3') ? (assert.equal(JSON.parse(options.body).name, '案件A'), { id: 'new' }) : { sheets: [
     { properties: { title: '記入例' } }, { properties: { title: '作業用' } }] },
   sheetsUrl: (p) => p, valuesUpdate: async (range, values) => writes.push({ range, values }),
   batchUpdate: async (r) => requests.push(...r), loadUser: async () => {},
@@ -21,6 +21,7 @@ vm.runInContext(create + '\n' + load, ctx);
 (async () => {
   await ctx.createSpreadsheet();
   assert.equal(requests[0].addSheet.properties.title, '記入例');
+  assert.equal(writes.find((w) => w.range === '_InstaCheckList_Settings!A2:I2').values[0][6], '案件A');
   const example = writes.find((w) => w.range === '記入例!A1:C12');
   assert.ok(example);
   assert.equal(example.values.length, 12);

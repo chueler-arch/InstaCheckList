@@ -248,9 +248,13 @@ async function chooseSheet(expectedId = "") {
       .setSelectFolderEnabled(false)
       .setMode(google.picker.DocsViewMode.LIST);
     if (expectedId) view.setFileIds(expectedId);
-    else view.setParent(state.folderId);
-    new google.picker.PickerBuilder()
-      .addView(view)
+    const builder = new google.picker.PickerBuilder().addView(view);
+    if (!expectedId) builder.addView(new google.picker.DocsView()
+      .setMimeTypes("application/vnd.google-apps.spreadsheet")
+      .setSelectFolderEnabled(false)
+      .setMode(google.picker.DocsViewMode.LIST)
+      .setEnableDrives(true));
+    builder
       .setOAuthToken(state.token)
       .setDeveloperKey(GOOGLE_API_KEY)
       .setAppId(GOOGLE_APP_ID)
@@ -261,7 +265,6 @@ async function chooseSheet(expectedId = "") {
         try {
           if (expectedId && data.docs[0].id !== expectedId)
             throw new Error("共有リンクのSpreadsheetを選択してください。");
-          await verifySheetFolder(data.docs[0].id);
           state.spreadsheetId = data.docs[0].id;
           localStorage.setItem("instachecklist-sheet-id", state.spreadsheetId);
           await Promise.all([loadUser(), loadWorkbook()]);
@@ -295,10 +298,11 @@ async function createSpreadsheet() {
   try {
     if (!state.folderId)
       throw new Error("先に保存先の共有フォルダを選択してください。");
+    const projectName = $("newProjectName").value.trim();
+    if (!projectName) throw new Error("案件名を入力してください。");
     await authorize();
-    const stamp = new Date().toISOString().replace(/\D/g, "").slice(0, 14),
-      metadata = {
-        name: `InstaCheckList_${stamp}`,
+    const metadata = {
+        name: projectName,
         mimeType: "application/vnd.google-apps.spreadsheet",
         parents: [state.folderId],
       };
@@ -331,6 +335,8 @@ async function createSpreadsheet() {
       ["I 作業メモ", "作業メモの初期値。任意。", "設定値を記録"],
       ["ID列", "アプリが項目識別用IDを自動管理します。入力・変更しないでください。", "自動生成"]
     ]);
+    await batchUpdate([{ addSheet: { properties: { title: CHECKLIST_CORE.SHEETS.settings, hidden: true } } }]);
+    await valuesUpdate(`${CHECKLIST_CORE.SHEETS.settings}!A2:I2`, [["project", "", "", "", "", "", projectName, "", ""]]);
     await Promise.all([loadUser(), loadWorkbook()]);
     dom.setup.hidden = true;
     dom.scanner.hidden = false;
