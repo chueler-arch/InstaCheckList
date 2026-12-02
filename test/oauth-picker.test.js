@@ -1,0 +1,36 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const app = fs.readFileSync('public/app.js', 'utf8');
+const fn = app.slice(app.indexOf('async function chooseSheet('), app.indexOf('async function createSpreadsheet()'));
+let callback, requestedId, loaded = false, message = '';
+class View {
+  setMimeTypes() { return this; }
+  setSelectFolderEnabled() { return this; }
+  setFileIds(id) { requestedId = id; return this; }
+}
+class Picker {
+  addView() { return this; } setOAuthToken() { return this; }
+  setDeveloperKey() { return this; } setAppId() { return this; }
+  setOrigin() { return this; } setCallback(cb) { callback = cb; return this; }
+  build() { return this; } setVisible() { return this; }
+}
+const ctx = { state: { folderId: 'folder', pickerReady: true }, google: { picker: { DocsView: View, PickerBuilder: Picker, Action: { PICKED: 'picked' } } },
+  authorize: async () => {}, initGoogle() {}, setupStatus: (s) => { message = s; },
+  GOOGLE_API_KEY: '', GOOGLE_APP_ID: '', location: { origin: 'https://example.test', search: '' }, URLSearchParams,
+  verifySheetFolder: async () => {}, loadUser: async () => {}, loadWorkbook: async () => { loaded = true; },
+  localStorage: { setItem() {} }, dom: { setup: {}, scanner: {} }, document: { getElementById: () => null }, startCamera() {} };
+vm.createContext(ctx);
+vm.runInContext(fn, ctx);
+(async () => {
+  assert.doesNotMatch(app.slice(0, app.indexOf('const CHECKLIST_CORE')), /auth\/spreadsheets/);
+  await ctx.chooseSheet('shared-id');
+  assert.equal(requestedId, 'shared-id');
+  await callback({ action: 'picked', docs: [{ id: 'other-id' }] });
+  assert.equal(loaded, false);
+  assert.match(message, /共有リンクのSpreadsheet/);
+  await callback({ action: 'picked', docs: [{ id: 'shared-id' }] });
+  assert.equal(loaded, true);
+  assert.equal(ctx.state.spreadsheetId, 'shared-id');
+  console.log('OAuth picker tests passed');
+})().catch((e) => { console.error(e); process.exitCode = 1; });

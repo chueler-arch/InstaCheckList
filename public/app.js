@@ -4,7 +4,7 @@ const GOOGLE_CLIENT_ID =
 const GOOGLE_API_KEY = "AIzaSyBAYtRW9s0IQEFi4lEU7L9TZZqAKz5AjO0";
 const GOOGLE_APP_ID = "30097772627";
 const SCOPE =
-  "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.profile";
+  "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.profile";
 const CHECKLIST_CORE = window.InstaCheckListCore;
 if (!CHECKLIST_CORE) throw new Error("InstaCheckList core could not be loaded.");
 const LOG_SHEET = CHECKLIST_CORE.SHEETS.log,
@@ -101,6 +101,7 @@ function initGoogle() {
     state.tokenClient = google.accounts.oauth2.initTokenClient({
       client_id: GOOGLE_CLIENT_ID,
       scope: SCOPE,
+      include_granted_scopes: false,
       callback: () => {},
     });
   if (window.gapi && !state.pickerReady)
@@ -232,7 +233,7 @@ async function chooseFolder() {
     setupStatus(e.message, true);
   }
 }
-async function chooseSheet() {
+async function chooseSheet(expectedId = "") {
   try {
     if (!state.folderId)
       throw new Error("先に保存先の共有フォルダを選択してください。");
@@ -245,6 +246,7 @@ async function chooseSheet() {
     const view = new google.picker.DocsView()
       .setMimeTypes("application/vnd.google-apps.spreadsheet")
       .setSelectFolderEnabled(false);
+    if (expectedId) view.setFileIds(expectedId);
     new google.picker.PickerBuilder()
       .addView(view)
       .setOAuthToken(state.token)
@@ -255,6 +257,8 @@ async function chooseSheet() {
         if (data.action !== google.picker.Action.PICKED) return;
         setupStatus("Spreadsheetを確認しています…");
         try {
+          if (expectedId && data.docs[0].id !== expectedId)
+            throw new Error("共有リンクのSpreadsheetを選択してください。");
           await verifySheetFolder(data.docs[0].id);
           state.spreadsheetId = data.docs[0].id;
           localStorage.setItem("instachecklist-sheet-id", state.spreadsheetId);
@@ -268,7 +272,9 @@ async function chooseSheet() {
             .getElementById("storageFlowModal")
             ?.setAttribute("aria-hidden", "true");
           setupStatus("接続済み");
-          startCamera();
+          const serial = new URLSearchParams(location.search).get("serial")?.trim();
+          if (serial) await openDevice(serial);
+          else startCamera();
         } catch (e) {
           setupStatus(e.message, true);
         }

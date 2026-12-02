@@ -914,21 +914,9 @@
     initGoogle();
   }
   async function loadDirectSheet(id) {
-    setupStatus("Googleアカウントへ接続しています…");
+    setupStatus("共有されたSpreadsheetを選択してください…");
     await waitForGoogle();
-    await authorize();
-    state.spreadsheetId = id;
-    localStorage.setItem("instachecklist-sheet-id", id);
-    await Promise.all([loadUser(), loadWorkbook()]);
-    dom.setup.hidden = true;
-    dom.scanner.hidden = false;
-    setupStatus("接続済み");
-    updateSheetLink();
-    const serial = requestedSerial();
-    if (serial) {
-      dom.serialInput.value = serial;
-      await openDevice(serial);
-    } else startCamera();
+    await chooseSheet(id);
   }
   function interceptSharedConnect(event) {
     const id = requestedSheet();
@@ -997,7 +985,7 @@
     }
     updateFolderUi();
     if (shared)
-      setupStatus("Googleアカウントに接続すると共有チェックシートを開きます。");
+      setupStatus("Googleアカウントに接続後、共有チェックシートを選択してください。");
   }
   addEventListener("load", () => setTimeout(prepareStart, 500));
   applyFeatures();
