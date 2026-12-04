@@ -39,7 +39,6 @@ const state = {
   spreadsheetId: "",
   folderId: "",
   folderName: "",
-  folderSelectionOnly: false,
   sheetTitle: "",
   items: [],
   logs: new Map(),
@@ -55,6 +54,10 @@ const state = {
 };
 let saveQueue = Promise.resolve();
 let checklistRepository;
+const DRIVE_FILES = "https://www.googleapis.com/drive/v3/files";
+const FOLDER_MIME = "application/vnd.google-apps.folder";
+const SHEET_MIME = "application/vnd.google-apps.spreadsheet";
+const projectFlow = { folder: null, busy: false, draft: null, candidates: [] };
 const esc = (s) =>
   String(s ?? "").replace(
     /[&<>"']/g,
@@ -87,14 +90,41 @@ function setupStatus(text, error = false) {
   dom.setupStatus.classList.toggle("error", error);
 }
 function updateFolderUi() {
-  const ready = Boolean(state.folderId),
-    status = $("folderStatus");
-  status.textContent = ready
-    ? `保存先: ${state.folderName || state.folderId}`
-    : "保存先が選択されていません";
-  status.classList.toggle("selected", ready);
-  dom.selectSheetBtn.disabled = !ready;
-  $("createSheetBtn").disabled = !ready;
+  const folder = projectFlow.folder || (state.folderId ? { id: state.folderId, name: state.folderName } : null);
+  const target = $("folderStatus");
+  target.textContent = folder ? `保存先: ${folder.name || folder.id}` : "保存先が選択されていません";
+  target.classList.toggle("selected", Boolean(folder));
+  const locked = projectFlow.busy;
+  dom.selectSheetBtn.disabled = locked || !folder;
+  $("createSheetBtn").disabled = locked || !projectFlow.folder || folder?.capabilities?.canAddChildren === false;
+  for (const id of ["selectFolderBtn", "newProjectBtn", "selectProjectParentBtn", "changeStorageFolderBtn"])
+    $(id).disabled = locked;
+  for (const button of $("folderSheetList").querySelectorAll("button")) button.disabled = locked;
+}
+function storageStatus(message, error = false) {
+  setupStatus(message, error);
+  for (const id of ["storageFolderMessage", "storageFileMessage"]) {
+    $(id).textContent = friendlyError(message);
+    $(id).classList.toggle("error", error);
+  }
+}
+function resetProjectFlow() {
+  if (projectFlow.busy) return false;
+  projectFlow.folder = null;
+  projectFlow.candidates = [];
+  $("projectCreatePane").hidden = true;
+  $("newProjectBtn").setAttribute("aria-expanded", "false");
+  $("folderSheetList").replaceChildren();
+  $("storageFolderMessage").textContent = "";
+  $("storageFileMessage").textContent = "";
+  updateFolderUi();
+  return true;
+}
+function rememberFolder(folder) {
+  state.folderId = folder.id;
+  state.folderName = folder.name || "選択済みフォルダ";
+  localStorage.setItem("instachecklist-folder-id", state.folderId);
+  localStorage.setItem("instachecklist-folder-name", state.folderName);
 }
 function initGoogle() {
   if (window.google?.accounts?.oauth2 && !state.tokenClient)
@@ -167,163 +197,215 @@ async function driveFile(id, fields = "id,name,parents,driveId") {
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?supportsAllDrives=true&fields=${encodeURIComponent(fields)}`,
   );
 }
-async function verifySheetFolder(id) {
-  if (!state.folderId)
-    throw new Error("先に保存先フォルダを選択してください。");
-  const file = await driveFile(id);
-  if (!(file.parents || []).includes(state.folderId))
-    throw new Error(
-      "選択したSpreadsheetは指定した保存先フォルダ直下にありません。",
-    );
+async function verifySheetFolder(id, folder) {
+  const file = await driveFile(id, "id,parents,mimeType,trashed");
+  if (file.trashed || file.mimeType !== SHEET_MIME || !(file.parents || []).includes(folder.id))
+    throw new Error("選んだファイルはこの案件フォルダー直下のSpreadsheetではありません。");
 }
-async function chooseFolder() {
+async function listFolderSheets(folder) {
+  const seen = new Map();
+  let pageToken, incompleteSearch = false;
+  do {
+    const params = new URLSearchParams({
+      q: `'${folder.id.replace(/[\\']/g, "\\$&")}' in parents and trashed = false and mimeType = '${SHEET_MIME}'`,
+      fields: "nextPageToken,incompleteSearch,files(id,name,modifiedTime)",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true",
+      orderBy: "name_natural",
+      pageSize: "100",
+      corpora: folder.driveId ? "drive" : "user",
+    });
+    if (folder.driveId) params.set("driveId", folder.driveId);
+    if (pageToken) params.set("pageToken", pageToken);
+    const page = await api(`${DRIVE_FILES}?${params}`);
+    for (const file of page.files || []) seen.set(file.id, file);
+    incompleteSearch ||= page.incompleteSearch === true;
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return { files: [...seen.values()], incompleteSearch };
+}
+function renderFolderSheets(files) {
+  $("folderSheetList").replaceChildren(...files.map((file) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    const time = file.modifiedTime ? `（更新: ${new Date(file.modifiedTime).toLocaleString("ja-JP")}）` : "";
+    button.textContent = `${file.name || "無題のSpreadsheet"}${time}`;
+    button.addEventListener("click", () => openFolderSheet(file.id, projectFlow.folder));
+    return button;
+  }));
+  updateFolderUi();
+}
+async function withProjectFlow(task) {
+  if (projectFlow.busy) return;
+  projectFlow.busy = true;
+  updateFolderUi();
+  try { await task(); }
+  catch (e) { storageStatus(e.message || "案件を開けませんでした。", true); }
+  finally { projectFlow.busy = false; updateFolderUi(); }
+}
+async function openFolderSheet(id, folder) {
+  if (!folder) return;
+  await withProjectFlow(async () => {
+    await verifySheetFolder(id, folder);
+    await openSpreadsheet(id, { folder });
+  });
+}
+async function resumeProjectFolder(folder) {
+  projectFlow.folder = folder;
+  projectFlow.candidates = [];
+  renderFolderSheets([]);
+  window.showStorageStep?.("file");
+  storageStatus("フォルダー内のチェックシートを確認しています…");
+  const result = await listFolderSheets(folder);
+  projectFlow.candidates = result.files;
+  renderFolderSheets(result.files);
+  if (result.files.length === 1 && !result.incompleteSearch) {
+    await verifySheetFolder(result.files[0].id, folder);
+    await openSpreadsheet(result.files[0].id, { folder });
+  } else if (result.incompleteSearch) {
+    storageStatus("一覧をすべて確認できませんでした。一覧から選ぶか、「別のシートを選ぶ」を使ってください。");
+  } else if (result.files.length) {
+    storageStatus("再開するチェックシートを選んでください。");
+  } else {
+    storageStatus("アプリが開けるチェックシートは見つかりませんでした。既存のシートを選ぶか、新規作成してください。");
+  }
+}
+async function chooseFolder(mode = "resume", projectName = "") {
+  if (projectFlow.busy) return;
   try {
+    if (mode === "create" && !projectName)
+      throw new Error("案件名を入力してください。");
     await authorize();
     initGoogle();
     if (!state.pickerReady)
-      throw new Error(
-        "Google Pickerを準備中です。数秒後に再試行してください。",
-      );
-    const view = new google.picker.DocsView(google.picker.ViewId.FOLDERS)
+      throw new Error("Google Pickerを準備中です。数秒後に再試行してください。");
+    const folderView = () => new google.picker.DocsView(google.picker.ViewId.FOLDERS)
       .setIncludeFolders(true)
       .setSelectFolderEnabled(true)
-      .setMimeTypes("application/vnd.google-apps.folder");
+      .setMimeTypes(FOLDER_MIME);
     new google.picker.PickerBuilder()
-      .addView(view)
+      .addView(folderView())
+      .addView(folderView().setEnableDrives(true))
       .setOAuthToken(state.token)
       .setDeveloperKey(GOOGLE_API_KEY)
       .setAppId(GOOGLE_APP_ID)
       .setOrigin(location.origin)
-      .setTitle("保存先の共有フォルダを選択")
+      .setTitle(mode === "create" ? "新しい案件フォルダーの作成先を選択" : "案件フォルダーを選択")
       .setCallback(async (data) => {
-        if (data.action !== google.picker.Action.PICKED) {
-          state.folderSelectionOnly = false;
-          return;
-        }
-        try {
-          const folder = await driveFile(
-            data.docs[0].id,
-            "id,name,driveId,shared,capabilities(canAddChildren)",
-          );
-          if (!folder.driveId && !folder.shared)
-            throw new Error(
-              "共有設定されていないフォルダです。共有フォルダまたは共有ドライブを選択してください。",
-            );
-          if (folder.capabilities?.canAddChildren === false)
-            throw new Error(
-              "このフォルダへファイルを追加する権限がありません。",
-            );
-          state.folderId = folder.id;
-          state.folderName = folder.name || "選択済みフォルダ";
-          localStorage.setItem("instachecklist-folder-id", state.folderId);
-          localStorage.setItem("instachecklist-folder-name", state.folderName);
-          updateFolderUi();
-          if (!state.folderSelectionOnly) window.showStorageStep?.("file");
-          setupStatus("保存先フォルダを選択しました");
-        } catch (e) {
-          setupStatus(e.message, true);
-        } finally {
-          state.folderSelectionOnly = false;
-        }
+        if (data.action !== google.picker.Action.PICKED || !data.docs?.[0]?.id) return;
+        await withProjectFlow(async () => {
+          const folder = await driveFile(data.docs[0].id, "id,name,mimeType,driveId,shared,capabilities(canAddChildren)");
+          if (folder.mimeType !== FOLDER_MIME) throw new Error("フォルダーを選んでください。");
+          if (mode === "create") {
+            if (folder.capabilities?.canAddChildren === false)
+              throw new Error("この場所にフォルダーを作成する権限がありません。");
+            await createProject(folder, projectName);
+          } else if (mode === "storage-only") {
+            if (folder.capabilities?.canAddChildren === false)
+              throw new Error("このフォルダーへファイルを追加する権限がありません。");
+            rememberFolder(folder);
+            storageStatus("保存先フォルダーを変更しました");
+            toast("保存先フォルダーを変更しました");
+          } else {
+            await resumeProjectFolder(folder);
+          }
+        });
       })
       .build()
       .setVisible(true);
   } catch (e) {
-    state.folderSelectionOnly = false;
-    setupStatus(e.message, true);
+    storageStatus(e.message, true);
   }
 }
-async function chooseSheet(expectedId = "") {
+async function chooseSheet(expectedId = "", folder = null) {
+  if (projectFlow.busy) return;
   try {
-    if (!state.folderId)
-      throw new Error("先に保存先の共有フォルダを選択してください。");
+    if (!state.folderId && !folder)
+      throw new Error("先に案件フォルダーを選択してください。");
     await authorize();
     initGoogle();
     if (!state.pickerReady)
-      throw new Error(
-        "Google Pickerを準備中です。数秒後に再試行してください。",
-      );
-    const view = new google.picker.DocsView()
-      .setMimeTypes("application/vnd.google-apps.spreadsheet")
+      throw new Error("Google Pickerを準備中です。数秒後に再試行してください。");
+    const sheetView = () => new google.picker.DocsView()
+      .setMimeTypes(SHEET_MIME)
       .setIncludeFolders(true)
       .setSelectFolderEnabled(false)
       .setMode(google.picker.DocsViewMode.LIST);
+    const view = sheetView();
     if (expectedId) view.setFileIds(expectedId);
+    else if (folder && !folder.driveId) view.setParent(folder.id);
     const builder = new google.picker.PickerBuilder().addView(view);
-    if (!expectedId) builder.addView(new google.picker.DocsView()
-      .setMimeTypes("application/vnd.google-apps.spreadsheet")
-      .setIncludeFolders(true)
-      .setSelectFolderEnabled(false)
-      .setMode(google.picker.DocsViewMode.LIST)
-      .setEnableDrives(true));
+    if (!expectedId) builder.addView(sheetView().setEnableDrives(true));
     builder
       .setOAuthToken(state.token)
       .setDeveloperKey(GOOGLE_API_KEY)
       .setAppId(GOOGLE_APP_ID)
       .setOrigin(location.origin)
       .setCallback(async (data) => {
-        if (data.action !== google.picker.Action.PICKED) return;
-        setupStatus("Spreadsheetを確認しています…");
-        try {
-          if (expectedId && data.docs[0].id !== expectedId)
+        if (data.action !== google.picker.Action.PICKED || !data.docs?.[0]?.id) return;
+        await withProjectFlow(async () => {
+          storageStatus("Spreadsheetを確認しています…");
+          const id = data.docs[0].id;
+          if (expectedId && id !== expectedId)
             throw new Error("共有リンクのSpreadsheetを選択してください。");
-          state.spreadsheetId = data.docs[0].id;
-          localStorage.setItem("instachecklist-sheet-id", state.spreadsheetId);
-          await Promise.all([loadUser(), loadWorkbook()]);
-          dom.setup.hidden = true;
-          dom.scanner.hidden = false;
-          document
-            .getElementById("storageFlowModal")
-            ?.classList.remove("is-open");
-          document
-            .getElementById("storageFlowModal")
-            ?.setAttribute("aria-hidden", "true");
-          setupStatus("接続済み");
-          const serial = new URLSearchParams(location.search).get("serial")?.trim();
-          if (serial) await openDevice(serial);
-          else startCamera();
-        } catch (e) {
-          setupStatus(e.message, true);
-        }
+          if (folder) await verifySheetFolder(id, folder);
+          await openSpreadsheet(id, { folder });
+        });
       })
       .build()
       .setVisible(true);
   } catch (e) {
-    setupStatus(e.message, true);
+    storageStatus(e.message, true);
   }
 }
-async function createSpreadsheet() {
-  const createButton = $("createSheetBtn");
-  dom.selectSheetBtn.disabled = true;
-  createButton.disabled = true;
-  setupStatus("新しいSpreadsheetを作成しています…");
+async function openSpreadsheet(id, { folder = null, created = false } = {}) {
+  await saveQueue.catch(() => {});
+  const previous = {
+    spreadsheetId: state.spreadsheetId, sheetTitle: state.sheetTitle,
+    items: state.items, logs: state.logs, serial: state.serial,
+    folderId: state.folderId, folderName: state.folderName,
+  };
+  state.spreadsheetId = id;
+  state.serial = "";
+  state.logs = new Map();
+  if (folder) {
+    state.folderId = folder.id;
+    state.folderName = folder.name;
+  }
   try {
-    if (!state.folderId)
-      throw new Error("先に保存先の共有フォルダを選択してください。");
-    const projectName = $("newProjectName").value.trim();
-    if (!projectName) throw new Error("案件名を入力してください。");
-    await authorize();
-    const metadata = {
-        name: projectName,
-        mimeType: "application/vnd.google-apps.spreadsheet",
-        parents: [state.folderId],
-      };
-    const created = await api(
-      "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true&fields=id",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(metadata),
-      },
-    );
-    state.spreadsheetId = created.id;
-    state.sheetTitle = "シート1";
-    localStorage.setItem("instachecklist-sheet-id", state.spreadsheetId);
-    const meta = await api(sheetsUrl("?fields=sheets.properties"));
-    state.sheetTitle = meta.sheets[0].properties.title;
-    await valuesUpdate(`${state.sheetTitle}!A1:I1`, [TEMPLATE_HEADERS]);
-    await batchUpdate([{ addSheet: { properties: { title: "記入例" } } }]);
-    await valuesUpdate("記入例!A1:C12", [
+    await Promise.all([loadUser(), loadWorkbook()]);
+  } catch (e) {
+    Object.assign(state, previous);
+    throw e;
+  }
+  localStorage.setItem("instachecklist-sheet-id", id);
+  if (folder) rememberFolder(folder);
+  projectFlow.folder = null;
+  dom.setup.hidden = true;
+  dom.workspace.hidden = true;
+  dom.scanner.hidden = false;
+  dom.serialInput.value = "";
+  $("storageFlowModal").classList.remove("is-open");
+  $("storageFlowModal").setAttribute("aria-hidden", "true");
+  $("sharingNotice").hidden = !created;
+  setupStatus(created ? "新しいチェックシートを作成しました" : "接続済み");
+  if (created) toast("複数人で使う場合は、案件フォルダーとシートを共有してください。");
+  const serial = new URLSearchParams(location.search).get("serial")?.trim();
+  if (serial && !created) await openDevice(serial);
+  else startCamera();
+}
+async function createDriveFile(name, mimeType, parentId) {
+  const query = new URLSearchParams({supportsAllDrives: "true", fields: "id,name,driveId"});
+  const file = await api(`${DRIVE_FILES}?${query}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, mimeType, parents: [parentId] }),
+  });
+  if (!file.id) throw new Error("作成結果を確認できませんでした。Driveで作成済みか確認してください。");
+  return file;
+}
+function exampleRows() {
+  return [
       ["記入例（説明専用・作業対象ではありません）", "実際の項目は最初の作業用シートに入力してください。"],
       ["列・項目", "入力内容と形式", "具体例"],
       ["A 有効/無効", "表示する項目は有効。無効・空欄は表示されません。true、1、yes、on、✓も有効です。", "有効"],
@@ -336,21 +418,92 @@ async function createSpreadsheet() {
       ["H 固有値(MACアドレスなど)", "true、1、yes、onで作業メモの入力を必須にします（項目設定がある場合はそちらが優先）。任意。", "true"],
       ["I 作業メモ", "作業メモの初期値。任意。", "設定値を記録"],
       ["ID列", "アプリが項目識別用IDを自動管理します。入力・変更しないでください。", "自動生成"]
-    ]);
-    await batchUpdate([{ addSheet: { properties: { title: CHECKLIST_CORE.SHEETS.settings, hidden: true } } }]);
-    await valuesUpdate(`${CHECKLIST_CORE.SHEETS.settings}!A2:I2`, [["project", "", "", "", "", "", projectName, "", ""]]);
-    await Promise.all([loadUser(), loadWorkbook()]);
-    dom.setup.hidden = true;
-    dom.scanner.hidden = false;
-    $("sharingNotice").hidden = false;
-    setupStatus("新しいチェックシートを作成しました");
-    toast("同時作業する方を共有設定をしてください。");
-    startCamera();
-  } catch (e) {
-    setupStatus(e.message || "Spreadsheetを作成できませんでした。", true);
-  } finally {
-    updateFolderUi();
+  ];
+}
+async function initializeNewSpreadsheet(id, projectName) {
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(id)}`;
+  const meta = await api(`${url}?fields=sheets.properties`);
+  const existing = meta.sheets.map((s) => s.properties);
+  const first = existing.find((s) => !s.hidden && s.title !== "記入例");
+  if (!first) throw new Error("初期化する作業用シートが見つかりません。");
+  // If the last batch succeeded but its response was lost, preserve the initialized workbook.
+  if (existing.some((s) => s.title === "記入例") &&
+      existing.some((s) => s.title === CHECKLIST_CORE.SHEETS.settings)) return;
+  const ids = new Set(existing.map((s) => s.sheetId));
+  function getSheet(title, hidden, requests) {
+    const found = existing.find((s) => s.title === title);
+    if (found) return found.sheetId;
+    let sheetId = 1;
+    while (ids.has(sheetId)) sheetId++;
+    ids.add(sheetId);
+    requests.push({ addSheet: { properties: { sheetId, title, hidden } } });
+    return sheetId;
   }
+  function put(sheetId, rowIndex, rows) {
+    return { updateCells: {
+      start: { sheetId, rowIndex, columnIndex: 0 },
+      rows: rows.map((row) => ({ values: row.map((value) => ({
+        userEnteredValue: { stringValue: String(value) },
+      })) })),
+      fields: "userEnteredValue",
+    } };
+  }
+  const requests = [put(first.sheetId, 0, [TEMPLATE_HEADERS])];
+  const example = getSheet("記入例", false, requests);
+  const settings = getSheet(CHECKLIST_CORE.SHEETS.settings, true, requests);
+  requests.push(put(example, 0, exampleRows()));
+  requests.push(put(settings, 1, [["project", "", "", "", "", "", projectName, "", ""]]));
+  [220, 520, 240].forEach((pixelSize, startIndex) => requests.push({
+    updateDimensionProperties: {
+      range: { sheetId: example, dimension: "COLUMNS", startIndex, endIndex: startIndex + 1 },
+      properties: { pixelSize },
+      fields: "pixelSize",
+    },
+  }));
+  requests.push({ repeatCell: {
+    range: { sheetId: example, startRowIndex: 0, endRowIndex: 12, startColumnIndex: 0, endColumnIndex: 3 },
+    cell: { userEnteredFormat: { wrapStrategy: "WRAP", verticalAlignment: "TOP" } },
+    fields: "userEnteredFormat(wrapStrategy,verticalAlignment)",
+  } });
+  await api(`${url}:batchUpdate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ requests }),
+  });
+}
+async function createProject(parent, rawName) {
+  const name = rawName.trim();
+  if (!name) throw new Error("案件名を入力してください。");
+  const key = `project:${parent.id}:${name}`;
+  if (projectFlow.draft?.key !== key) projectFlow.draft = { key };
+  const draft = projectFlow.draft;
+  if (!draft.folder) {
+    storageStatus("案件フォルダーを作成しています…");
+    draft.folder = await createDriveFile(name, FOLDER_MIME, parent.id);
+  }
+  await makeProjectSpreadsheet(draft.folder, name, draft);
+}
+async function makeProjectSpreadsheet(folder, name, draft) {
+  storageStatus("記入例付きのチェックシートを作成しています…");
+  try {
+    draft.sheet ||= await createDriveFile(name, SHEET_MIME, folder.id);
+    await initializeNewSpreadsheet(draft.sheet.id, name);
+    await openSpreadsheet(draft.sheet.id, { folder, created: true });
+    projectFlow.draft = null;
+  } catch (e) {
+    throw new Error(`フォルダー「${folder.name || name}」のチェックシートを準備できませんでした。Driveの作成状況を確認して再試行してください。詳細: ${e.message}`);
+  }
+}
+async function createSpreadsheet() {
+  const folder = projectFlow.folder;
+  const name = $("newProjectName").value.trim();
+  await withProjectFlow(async () => {
+    if (!folder) throw new Error("先に案件フォルダーを選択してください。");
+    if (!name) throw new Error("チェックシート名を入力してください。");
+    const key = `sheet:${folder.id}:${name}`;
+    if (projectFlow.draft?.key !== key) projectFlow.draft = { key };
+    await makeProjectSpreadsheet(folder, name, projectFlow.draft);
+  });
 }
 const sheetsUrl = (path = "") =>
   `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(state.spreadsheetId)}${path}`;
@@ -395,13 +548,14 @@ function repository() {
 }
 async function loadWorkbook() {
   const meta = await api(sheetsUrl("?fields=sheets.properties"));
+  const systemSheets = new Set([...Object.values(CHECKLIST_CORE.SHEETS), "記入例"]);
   const visible = meta.sheets.find(
-    (s) => s.properties.title !== LOG_SHEET && s.properties.title !== "記入例" && !s.properties.hidden,
+    (s) => !systemSheets.has(s.properties.title) && !s.properties.hidden,
   );
   if (!visible) throw new Error("作業用シートが見つかりません。");
   state.sheetTitle = visible.properties.title;
-  await ensureLogSheet(meta.sheets);
   await loadItems();
+  await ensureLogSheet(meta.sheets);
   await window.loadChecklistSettings?.();
   if (state.serial) await loadLogs();
 }
@@ -774,8 +928,24 @@ function moveToNextDevice() {
   dom.serialInput.value = "";
   startCamera();
 }
-$("selectFolderBtn").addEventListener("click", chooseFolder);
-dom.selectSheetBtn.addEventListener("click", () => chooseSheet());
+$("selectFolderBtn").addEventListener("click", () => chooseFolder("resume"));
+$("newProjectBtn").addEventListener("click", () => {
+  $("projectCreatePane").hidden = false;
+  $("newProjectBtn").setAttribute("aria-expanded", "true");
+  $("projectFolderName").focus();
+});
+$("projectCreateForm").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = $("projectFolderName").value.trim();
+  if (!name) {
+    storageStatus("案件名を入力してください。", true);
+    $("projectFolderName").focus();
+    return;
+  }
+  storageStatus("");
+  chooseFolder("create", name);
+});
+dom.selectSheetBtn.addEventListener("click", () => chooseSheet("", projectFlow.folder));
 dom.changeSheetBtn.addEventListener("click", () => chooseSheet());
 dom.openDeviceBtn.addEventListener("click", () => openDevice());
 dom.serialInput.addEventListener("keydown", (e) => {

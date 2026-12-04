@@ -108,13 +108,7 @@
     el("topbarProjectName").hidden = false;
     renderReferences();
     renderSerialReference();
-    if (!window.checklistProjectName) setTimeout(openProjectEditor, 100);
   };
-  function openProjectEditor() {
-    el("projectNameInput").value = window.checklistProjectName;
-    el("projectNameStatus").textContent = "";
-    open("projectNameModal");
-  }
   async function saveProjectName() {
     const name = el("projectNameInput").value.trim();
     if (!name)

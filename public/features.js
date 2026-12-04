@@ -29,6 +29,7 @@
     modal(id).setAttribute("aria-hidden", "false");
   }
   function closeModal(id) {
+    if (id === "storageFlowModal" && projectFlow.busy) return;
     modal(id).classList.remove("is-open");
     modal(id).setAttribute("aria-hidden", "true");
     if (id === "photoModal") stopPhotoCamera();
@@ -95,16 +96,16 @@
   });
   byId("settingsFileBtn").addEventListener("click", () => {
     closeModal("settingsModal");
-    openModal("storageFlowModal");
-    if (state.folderId) {
-      showStorageStep("file");
-      chooseSheet();
-    } else showStorageStep("folder");
+    if (!resetProjectFlow()) return;
+    if (state.folderId) chooseSheet();
+    else {
+      showStorageStep("folder");
+      openModal("storageFlowModal");
+    }
   });
   byId("settingsFolderBtn").addEventListener("click", () => {
     closeModal("settingsModal");
-    state.folderSelectionOnly = true;
-    chooseFolder();
+    chooseFolder("storage-only");
   });
   byId("settingsResetBtn").addEventListener("click", () => {
     closeModal("settingsModal");
@@ -125,14 +126,15 @@
     try {
       await waitForGoogle();
       await authorize(forceAccount);
+      if (forceAccount) projectFlow.draft = null;
       await loadUser();
-      const id =
-        requestedSheet() || localStorage.getItem("instachecklist-sheet-id");
+      const id = requestedSheet();
       if (id && state.folderId) {
         await loadDirectSheet(id);
         return;
       }
       setupStatus("Googleアカウントへ接続しました");
+      if (!resetProjectFlow()) return;
       showStorageStep("folder");
       openModal("storageFlowModal");
     } catch (e) {
@@ -148,9 +150,9 @@
   byId("switchAccountBtn").addEventListener("click", () =>
     connectAccount(true),
   );
-  byId("changeStorageFolderBtn").addEventListener("click", () =>
-    showStorageStep("folder"),
-  );
+  byId("changeStorageFolderBtn").addEventListener("click", () => {
+    if (resetProjectFlow()) showStorageStep("folder");
+  });
   byId("copyShareUrlBtn").addEventListener("click", async () => {
     await navigator.clipboard.writeText(byId("shareUrlInput").value);
     toast("共有URLをコピーしました");
@@ -458,6 +460,8 @@
     byId("settingsViewerBtn").disabled = false;
   }
   function resetToStart() {
+    if (!resetProjectFlow()) return;
+    projectFlow.draft = null;
     stopCamera();
     stopPhotoCamera();
     [

@@ -281,3 +281,12 @@
   .picker-dialog-content{height:calc(100% - 48px)!important;max-height:none!important}
   .picker-dialog-content iframe{width:100%!important;height:100%!important;max-height:none!important}
 }
+
+/* Folder-first project workflow */
+#storageFolderStep > button { display: block; margin: .7rem auto; max-width: 100%; }
+#projectCreatePane { max-width: 340px; margin: 1rem auto; }
+.storage-flow-message { min-height: 1.3em; color: #395571; }
+.storage-flow-message.error { color: #b0252d; }
+.folder-sheet-list { display: grid; gap: .4rem; max-height: 35vh; overflow: auto; width: min(100%, 340px); margin: .6rem auto; text-align: left; }
+.folder-sheet-list:empty { margin: 0; }
+.folder-sheet-list button { padding: .65rem .8rem; border: 1px solid #a9becf; border-radius: .5rem; background: #fff; color: #183750; text-align: left; overflow-wrap: anywhere; }
